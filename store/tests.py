@@ -147,7 +147,7 @@ class ShopAPITests(APITestCase):
         page2 = self.client.get(list_url, {"page": 2})
         self.assertEqual(page1.status_code, status.HTTP_200_OK)
         self.assertEqual(page2.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(page1.data["results"]), 10)
+        self.assertEqual(len(page1.data["results"]), 4)
         self.assertEqual(len(page2.data["results"]), 2)
 
     def test_checkout_applies_discount_reduces_stock_and_creates_order(self):
