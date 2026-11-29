@@ -1,15 +1,19 @@
 from decimal import Decimal
 from django.db import transaction
-from rest_framework import generics, status, viewsets
+from django.db.models import Avg, Count
+from django.shortcuts import get_object_or_404
+from rest_framework import filters, generics, status, viewsets
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Order, OrderItem, Product, SelectedProduct
+from .filters import ProductFilter
+from .models import Order, OrderItem, Product, ProductReview, SelectedProduct
 from .permissions import IsAdminOrReadOnly
 from .serializers import (
     CheckoutSerializer,
     OrderSerializer,
+    ProductReviewSerializer,
     ProductSerializer,
     RegisterSerializer,
     SelectedProductSerializer,
@@ -22,9 +26,50 @@ class RegisterView(generics.CreateAPIView):
 
 
 class ProductViewSet(viewsets.ModelViewSet):
-    queryset = Product.objects.all()
     serializer_class = ProductSerializer
     permission_classes = [IsAdminOrReadOnly]
+    filterset_class = ProductFilter
+    search_fields = ["name", "description"]
+    ordering_fields = ["price", "discount_percent", "created_at", "avg_rating"]
+    ordering = ["-created_at"]
+
+    def get_queryset(self):
+        return Product.objects.annotate(
+            avg_rating=Avg("reviews__rating"),
+            reviews_cnt=Count("reviews"),
+        )
+
+
+class ProductReviewListCreateView(generics.ListCreateAPIView):
+    #პროდუქტის კომენტარების/შეფასებების სია და ახალი შეფასების (1-5) დამატება.
+    serializer_class = ProductReviewSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_product(self):
+        return get_object_or_404(Product, pk=self.kwargs["product_id"])
+
+    def get_queryset(self):
+        product = self.get_product()
+        return ProductReview.objects.filter(product=product).select_related("user")
+
+    def create(self, request, *args, **kwargs):
+        product = self.get_product()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        review, created = ProductReview.objects.update_or_create(
+            product=product,
+            user=request.user,
+            defaults={
+                "rating": serializer.validated_data["rating"],
+                "comment": serializer.validated_data.get("comment", ""),
+            },
+        )
+        output = self.get_serializer(review)
+        return Response(
+            output.data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 class SelectedProductViewSet(viewsets.ModelViewSet):
@@ -70,8 +115,6 @@ class SelectedProductViewSet(viewsets.ModelViewSet):
 
 
 class TestCheckoutView(APIView):
-    # უფასო სატესტო გადახდა: ითვლის მომხმარებლის მიერ შერჩეული პროდუქტების ჯამურ ფასს,
-    # ამოწმებს მარაგს, ქმნის გადახდილ შეკვეთას (Order) და ასუფთავებს არჩეულ სიას.
     permission_classes = [IsAuthenticated]
     serializer_class = CheckoutSerializer
 
@@ -99,7 +142,7 @@ class TestCheckoutView(APIView):
                     {"detail": f"Insufficient stock for product '{item.product.name}'."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            total += item.product.price * item.quantity
+            total += item.product.get_effective_price() * item.quantity
 
         order = Order.objects.create(
             user=request.user,
@@ -112,7 +155,7 @@ class TestCheckoutView(APIView):
             OrderItem.objects.create(
                 order=order,
                 product_name=item.product.name,
-                unit_price=item.product.price,
+                unit_price=item.product.get_effective_price(),
                 quantity=item.quantity,
             )
             item.product.stock -= item.quantity
@@ -130,7 +173,6 @@ class TestCheckoutView(APIView):
 
 
 class OrderListView(generics.ListAPIView):
-    # მომხმარებლის მიერ შესრულებული შეკვეთების ისტორია
     serializer_class = OrderSerializer
     permission_classes = [IsAuthenticated]
 
